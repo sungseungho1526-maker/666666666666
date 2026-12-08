@@ -1,0 +1,1185 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>우주 슈팅 게임</title>
+    <script src="/socket.io/socket.io.js"></script>
+    <style>
+        * { box-sizing: border-box; }
+        body {
+            margin: 0; background: #050505;
+            display: flex; justify-content: center; align-items: center;
+            width: 100vw; height: 100vh; color: white; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            flex-direction: column; overflow: hidden;
+            touch-action: manipulation;
+        }
+        #gameContainer { 
+            position: relative; 
+            width: 100%; 
+            height: 100%; 
+            max-width: 480px; 
+            max-height: 100vh;
+            aspect-ratio: 480 / 854; 
+            box-shadow: 0 0 25px rgba(0, 255, 204, 0.4); 
+            display: flex;
+            justify-content: center;
+            align-items: center;
+        }
+        canvas { 
+            width: 100%; 
+            height: 100%; 
+            border: 2px solid #00ffcc; 
+            background: #000000; 
+            display: block; 
+            object-fit: contain; 
+            touch-action: none; 
+        }
+        #hiddenInput {
+            position: absolute;
+            top: -100px;
+            left: 0;
+            opacity: 0;
+            pointer-events: none;
+        }
+    </style>
+</head>
+<body>
+    <div id="gameContainer">
+        <canvas id="gameCanvas" width="480" height="854"></canvas>
+        <input type="text" id="hiddenInput" autocomplete="off">
+    </div>
+
+    <script>
+        window.addEventListener('DOMContentLoaded', () => {
+            const socket = io();
+
+            const canvas = document.getElementById("gameCanvas");
+            const ctx = canvas.getContext("2d");
+            const hiddenInput = document.getElementById("hiddenInput");
+
+            let audioCtx = null;
+            function initAudio() {
+                if (!audioCtx) {
+                    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+                }
+                if (audioCtx.state === 'suspended') {
+                    audioCtx.resume();
+                }
+            }
+
+            function playSound(type) {
+                try {
+                    initAudio();
+                    if (!audioCtx) return;
+                    let osc = audioCtx.createOscillator();
+                    let gainNode = audioCtx.createGain();
+                    osc.connect(gainNode);
+                    gainNode.connect(audioCtx.destination);
+                    let now = audioCtx.currentTime;
+
+                    if (type === 'shoot') {
+                        osc.type = 'sawtooth';
+                        osc.frequency.setValueAtTime(600, now);
+                        osc.frequency.exponentialRampToValueAtTime(100, now + 0.1);
+                        gainNode.gain.setValueAtTime(0.15, now);
+                        gainNode.gain.linearRampToValueAtTime(0.01, now + 0.1);
+                        osc.start(now); osc.stop(now + 0.1);
+                    } else if (type === 'explosion') {
+                        osc.type = 'square';
+                        osc.frequency.setValueAtTime(120, now);
+                        osc.frequency.linearRampToValueAtTime(30, now + 0.3);
+                        gainNode.gain.setValueAtTime(0.25, now);
+                        gainNode.gain.linearRampToValueAtTime(0.01, now + 0.3);
+                        osc.start(now); osc.stop(now + 0.3);
+                    } else if (type === 'bomb') {
+                        osc.type = 'sawtooth';
+                        osc.frequency.setValueAtTime(150, now);
+                        osc.frequency.exponentialRampToValueAtTime(40, now + 0.6);
+                        gainNode.gain.setValueAtTime(0.4, now);
+                        gainNode.gain.linearRampToValueAtTime(0.01, now + 0.6);
+                        osc.start(now); osc.stop(now + 0.6);
+                    } else if (type === 'potion') {
+                        osc.type = 'sine';
+                        osc.frequency.setValueAtTime(300, now);
+                        osc.frequency.exponentialRampToValueAtTime(1200, now + 0.2);
+                        gainNode.gain.setValueAtTime(0.2, now);
+                        gainNode.gain.linearRampToValueAtTime(0.01, now + 0.2);
+                        osc.start(now); osc.stop(now + 0.2);
+                    } else if (type === 'click') {
+                        osc.type = 'sine';
+                        osc.frequency.setValueAtTime(400, now);
+                        osc.frequency.exponentialRampToValueAtTime(800, now + 0.05);
+                        gainNode.gain.setValueAtTime(0.1, now);
+                        gainNode.gain.linearRampToValueAtTime(0.01, now + 0.05);
+                        osc.start(now); osc.stop(now + 0.05);
+                    } else if (type === 'skill') {
+                        osc.type = 'triangle';
+                        osc.frequency.setValueAtTime(300, now);
+                        osc.frequency.exponentialRampToValueAtTime(900, now + 0.4);
+                        gainNode.gain.setValueAtTime(0.3, now);
+                        gainNode.gain.linearRampToValueAtTime(0.01, now + 0.4);
+                        osc.start(now); osc.stop(now + 0.4);
+                    }
+                } catch (e) {}
+            }
+
+            let bgmTimer = 0;
+            const bgmNotes = [110, 130.81, 146.83, 164.81, 196, 220]; 
+            function playBGMStep() {
+                if (!audioCtx || (gameState !== STATE_PLAYING && gameState !== STATE_BOSS_ROOM)) return;
+                try {
+                    let now = audioCtx.currentTime;
+                    let osc = audioCtx.createOscillator();
+                    let gain = audioCtx.createGain();
+                    osc.connect(gain);
+                    gain.connect(audioCtx.destination);
+                    let note = bgmNotes[Math.floor(Math.random() * bgmNotes.length)];
+                    osc.type = 'sine';
+                    osc.frequency.setValueAtTime(note, now);
+                    gain.gain.setValueAtTime(0.03, now);
+                    gain.gain.linearRampToValueAtTime(0.001, now + 0.8);
+                    osc.start(now); osc.stop(now + 0.8);
+                } catch (e) {}
+            }
+
+            const STATE_LOGIN = 0;
+            const STATE_HOME = 1;
+            const STATE_MODE_SELECT = 2; 
+            const STATE_RANDOM_CONFIG = 3;  
+            const STATE_FRIEND_CONFIG = 4;
+            const STATE_PLAYING = 5;
+            const STATE_BOSS_ROOM = 6;
+            const STATE_GAMEOVER = 7;
+            const STATE_PAUSE = 8;
+            let gameState = STATE_LOGIN;
+
+            let currentUserId = "";
+            let loginInputId = "";
+            let loginInputPw = "";
+            let isAdminOrGranted = false;
+
+            function checkIsManagerOrGranted() {
+                return currentUserId === "A" || isAdminOrGranted;
+            }
+
+            let isMultiplayer = false;
+            let isLocalTwoPlayer = false;
+            let selectedPlayerCount = 2; 
+            let roomPlayers = [];        
+            let isBossModeSelected = false;
+
+            let roomCodeInput = "";
+            let generatedRoomCode = "";
+            let remotePlayers = {}; 
+
+            let randomMatchTimer = 20;
+            let randomMatchInterval = null;
+
+            let chatMessages = [];
+            let chatInputActive = false;
+            let chatInputText = "";
+            let activeInputTarget = null; 
+
+            let adminTargetUserIdInput = "";
+            let timeDistortionTimer = 0;
+
+            let potions = [];
+            let bombs = [];
+            let bombCount = 1;
+            let damageBuffTimer = 0;
+
+            let backgroundStars = [];
+            for (let i = 0; i < 150; i++) {
+                backgroundStars.push({
+                    x: Math.random() * canvas.width,
+                    y: Math.random() * canvas.height,
+                    size: Math.random() * 2.5 + 0.5,
+                    speed: Math.random() * 0.9 + 0.2,
+                    alpha: Math.random() * 0.7 + 0.3,
+                    twinkleSpeed: Math.random() * 0.03 + 0.01
+                });
+            }
+
+            let particles = [];
+            function createExplosion(x, y, color, count = 15) {
+                playSound('explosion');
+                for (let i = 0; i < count; i++) {
+                    let angle = Math.random() * Math.PI * 2;
+                    let speed = Math.random() * 4 + 1;
+                    particles.push({
+                        x: x, y: y,
+                        vx: Math.cos(angle) * speed,
+                        vy: Math.sin(angle) * speed,
+                        color: color || "#ff4500",
+                        alpha: 1.0,
+                        decay: Math.random() * 0.03 + 0.02,
+                        size: Math.random() * 4 + 2
+                    });
+                }
+            }
+
+            function useBomb() {
+                if (bombCount <= 0 || player.isDead) return;
+                bombCount--;
+                playSound('bomb');
+                enemies.forEach(e => createExplosion(e.x, e.y, "#ffff00", 25));
+                enemies = [];
+                enemyBullets = [];
+                score += 1000;
+                showFloatingMessage("💥 [BOMB!] 화면 내 모든 적과 탄환이 소멸했습니다!", 2.0);
+            }
+
+            function dropItem(x, y) {
+                let rand = Math.random();
+                if (rand < 0.2) {
+                    bombs.push({ x: x, y: y, size: 14, vy: 1.5 });
+                } else {
+                    let types = ['hp', 'damage', 'ammo'];
+                    let chosenType = types[Math.floor(Math.random() * types.length)];
+                    potions.push({ x: x, y: y, type: chosenType, size: 14, vy: 1.5 });
+                }
+            }
+
+            socket.on('roomFull', () => { showFloatingMessage("⚠️ 방 인원이 가득 찼습니다! (최대 6명)", 2); });
+            socket.on('playerMoved', (data) => {
+                remotePlayers[data.id] = { x: data.x, y: data.y, selectedShip: data.selectedShip };
+            });
+            socket.on('disconnectPlayer', (id) => { delete remotePlayers[id]; });
+            socket.on('chatMessage', (data) => {
+                chatMessages.push({ id: data.id, message: data.message });
+                if (chatMessages.length > 5) chatMessages.shift();
+            });
+
+            let lastTouchActionTime = 0;
+            const TOUCH_COOLDOWN = 100;
+
+            let currentStage = 1;
+            let currentWave = 1;
+            let killsInCurrentWave = 0;
+            const KILLS_PER_WAVE = 50;
+            let bossKillCount = 0;
+
+            let player = {
+                x: canvas.width / 2,
+                y: canvas.height - 100,
+                size: 40,
+                speed: 5,
+                hp: 100,
+                maxHp: 100,
+                ammo: 20,
+                maxAmmo: 20,
+                bonusDamage: 0,
+                selectedShip: 0,
+                hasShield: false,
+                shieldHp: 1, 
+                maxShieldHp: 1,
+                skillLockTimer: 0,
+                isDead: false,
+                respawnTimer: 0
+            };
+
+            let gold = 0; 
+            let gems = 0; 
+            let petCookies = 0; 
+            let rebirthCount = 0; 
+            const MAX_REBIRTH = 999; 
+            const MAX_UPGRADE = 50;
+
+            function getRebirthCost() {
+                let safeRebirth = (typeof rebirthCount === "number" && !isNaN(rebirthCount)) ? rebirthCount : 0;
+                return (isCheatActive || checkIsManagerOrGranted()) ? 0 : (300 + (safeRebirth * 150));
+            }
+
+            let isCheatActive = false;
+            let secretUnlockedByTouch = false;
+            let lastSkill1Time = 0;
+            let lastSkill2Time = 0;
+            let lastSkill3Time = 0;
+            let lastSkillVTime = 0;
+            let lastSkillV2Time = 0;
+            let lastSkillNTime = 0;
+
+            const skillCooldownDuration = 3000;
+            let lastFireTime = 0;
+            let floatingMessage = "";
+            let messageTimer = 0;
+
+            function showFloatingMessage(text, durationInSeconds) {
+                floatingMessage = text;
+                messageTimer = Date.now() + (durationInSeconds * 1000);
+            }
+
+            function updateHiddenInputFocus() {
+                initAudio();
+                if (activeInputTarget) {
+                    if (activeInputTarget === "login_id") hiddenInput.value = loginInputId;
+                    else if (activeInputTarget === "login_pw") hiddenInput.value = loginInputPw;
+                    else if (activeInputTarget === "shipSearch") hiddenInput.value = shipSearchQuery;
+                    else if (activeInputTarget === "weaponSearch") hiddenInput.value = weaponSearchQuery;
+                    else if (activeInputTarget === "petSearch") hiddenInput.value = petSearchQuery;
+                    else if (activeInputTarget === "roomCode") hiddenInput.value = roomCodeInput;
+                    else if (activeInputTarget === "chat") hiddenInput.value = chatInputText;
+                    else if (activeInputTarget === "adminTargetUserId") hiddenInput.value = adminTargetUserIdInput;
+
+                    hiddenInput.focus();
+                } else {
+                    hiddenInput.value = "";
+                    hiddenInput.blur();
+                }
+            }
+
+            hiddenInput.addEventListener('input', () => {
+                if (!activeInputTarget) return;
+                let val = hiddenInput.value;
+                if (activeInputTarget === "login_id") loginInputId = val;
+                else if (activeInputTarget === "login_pw") loginInputPw = val;
+                else if (activeInputTarget === "shipSearch") shipSearchQuery = val;
+                else if (activeInputTarget === "weaponSearch") weaponSearchQuery = val;
+                else if (activeInputTarget === "petSearch") petSearchQuery = val;
+                else if (activeInputTarget === "roomCode") roomCodeInput = val.slice(0, 4);
+                else if (activeInputTarget === "chat") chatInputText = val;
+                else if (activeInputTarget === "adminTargetUserId") adminTargetUserIdInput = val;
+            });
+
+            // 🌟 [추가 기능] 특수한 적 1000마리 데이터 정의 시스템
+            const uniqueEnemyTemplates = [];
+            const enemyNamePrefixes = ["보이드", "스톰", "팬텀", "인페르노", "크로노", "퀀텀", "시네마틱", "넥서스", "타이탄", "아포칼립스"];
+            const enemyBehaviors = ['normal', 'distortion', 'splitter', 'homing', 'laser', 'sniper', 'tank', 'speedy'];
+            const enemyColors = ["#ff3300", "#9932cc", "#00ffcc", "#ff00ff", "#ffd700", "#1e90ff", "#ff1493", "#00ff88"];
+
+            for (let i = 1; i <= 1000; i++) {
+                let prefix = enemyNamePrefixes[(i - 1) % enemyNamePrefixes.length];
+                let behavior = enemyBehaviors[(i - 1) % enemyBehaviors.length];
+                let color = enemyColors[(i - 1) % enemyColors.length];
+                uniqueEnemyTemplates.push({
+                    id: i,
+                    name: `${prefix} 스트라이커 #${i}`,
+                    behaviorType: behavior,
+                    color: color,
+                    tier: Math.floor(i / 100) + 1,
+                    baseHp: 100 + (i * 5),
+                    speedMultiplier: 0.8 + ((i % 5) * 0.1)
+                });
+            }
+
+            // 펫 데이터 초기화
+            const petData = [];
+            const petSkillPool = ["플라즈마 지원 사격", "치유의 오라", "화염 폭격", "시간 지연장", "치명타 버프", "보호막 생성", "연쇄 번개", "유도 미사일 폭격"];
+            const petColors = ["#00ffff", "#ff00ff", "#ffff00", "#ff4500", "#00ff88", "#9932cc", "#1e90ff", "#ff1493"];
+
+            for (let i = 1; i <= 1000; i++) {
+                let skillName = petSkillPool[(i - 1) % petSkillPool.length];
+                let color = petColors[(i - 1) % petColors.length];
+                petData.push({
+                    id: i,
+                    name: `전투펫 #${i}`,
+                    skillName: `[펫스킬] ${skillName}`,
+                    color: color,
+                    tier: Math.floor(i / 100) + 1,
+                    level: 1,
+                    maxLevel: 99999,
+                    isUnlocked: false,
+                    isEquipped: false
+                });
+            }
+
+            const secretPetTemplate = {
+                id: 99977,
+                name: "🌌 [비밀] 코스믹 신화 네뷸라 드래곤 펫",
+                skillName: "[궁극 오라] 차원 왜곡 별빛 폭격 및 무한 버프 자동 발동",
+                color: "cosmic",
+                tier: 777,
+                level: 9999,
+                maxLevel: 99999,
+                isUnlocked: true,
+                isEquipped: false
+            };
+
+            const adminExclusivePet = {
+                id: 99988,
+                name: "👑 [관리자 전용] 퀀텀 옴니버스 드래곤 펫",
+                skillName: "[궁극 권능] 시공간 오라 번개 폭격 및 무한 버프 자동 발동",
+                color: "#ff00aa",
+                tier: 999,
+                level: 99999,
+                maxLevel: 99999,
+                isUnlocked: true,
+                isEquipped: true
+            };
+
+            let userInventoryPets = []; 
+            let equippedPets = []; 
+            let petSearchQuery = ""; 
+            let petSubTab = "shop";
+            let fusionMainPet = null;
+            let fusionSacrificePet = null;
+            let hasAdminPetUnlocked = false;
+            let hasSecretPetUnlocked = false;
+
+            function sanitizeUserPets() {
+                if (!Array.isArray(userInventoryPets)) {
+                    userInventoryPets = [];
+                    fusionMainPet = null;
+                    fusionSacrificePet = null;
+                    return;
+                }
+                userInventoryPets.forEach(p => {
+                    let limit = p.maxLevel || 99999;
+                    if (typeof p.level !== "number" || isNaN(p.level) || p.level > limit) {
+                        p.level = limit;
+                    }
+                    if (p.level < 1) p.level = 1;
+                });
+            }
+
+            // 기체 데이터 정의
+            const shipData = [];
+            const effectPool1 = ["초광속 플라즈마 스트림", "스칼렛 헬파이어 볼텍스", "볼트 라이트닝 샤워", "프로즌 아이스 재블린", "게이저 가이아 임팩트", "포스 게이트 레이저", "스팅어 미사일 봄버", "제니스 오라 버스트"];
+            const effectPool2 = ["포스 바리어 실드", "라이프 뱀프 소울", "타이탄 중장갑 아머", "루미너스 홀리 가드", "네온 에너지 오브", "아스트랄 프로텍터"];
+            const effectPool3 = ["데스 블레이드 사이클론", "썬더 스톰 폭격", "중력자 싱귤러티 빔", "플레어 노바 버스트", "스핀 오라 소닉"];
+            const shipColors = ["#3264fa", "#e63232", "#32c832", "#f0c832", "#00bfff", "#9932cc", "#708090", "#ffd700", "#483d8b", "#ff4500"];
+
+            for (let i = 1; i <= 1000; i++) {
+                let e1 = effectPool1[(i - 1) % effectPool1.length] + ` #${i}`;
+                let e2 = effectPool2[(i - 1) % effectPool2.length] + ` Mk.${i}`;
+                let e3 = effectPool3[(i - 1) % effectPool3.length] + ` EX-${i}`;
+                let shipName = `만능형 특수기체 Mk.${i}`;
+                let firePattern = ((i - 1) % 4) + 1;
+
+                shipData.push({
+                    id: i,
+                    name: shipName,
+                    cost: i === 1 ? 0 : i * 150,
+                    skill1Name: e1,
+                    skill2Name: e2,
+                    skill3Name: e3,
+                    skillType: i,
+                    firePattern: firePattern,
+                    color: shipColors[(i - 1) % shipColors.length],
+                    speed: 5,
+                    extraDmg: i * 2
+                });
+            }
+
+            shipData.push({
+                id: 1001,
+                name: "🌌 [비밀] 코스믹 네뷸라 비행기",
+                cost: 0,
+                skill1Name: "코스믹 울티메이트 신화 포격 (Z)",
+                skill2Name: "앱솔루트 디바인 실드 (X)",
+                skill3Name: "네뷸라 싱귤러티 블랙홀 (C)",
+                extraSkill1: "초신성 슈퍼노바 디스토션 (V)",
+                extraSkill2: "차원 붕괴 앤드 오브 갤럭시 (B)",
+                skillType: 9999,
+                firePattern: 99,
+                color: "cosmic",
+                speed: 8,
+                extraDmg: 9999
+            });
+
+            shipData.push({
+                id: 1002,
+                name: "👑 [관리자 전용] 오메가 싱귤러티 데스스타",
+                cost: 0,
+                skill1Name: "오메가 싱귤러티 플레어 (Z)",
+                skill2Name: "앱솔루트 퀀텀 바리어 (X)",
+                skill3Name: "차원 왜곡 블랙홀 폭격 (C)",
+                extraSkill1: "슈퍼노바 디바인 빔 (V)",
+                extraSkill2: "옴니버스 이클립스 소멸 (B)",
+                skillType: 8888,
+                firePattern: 99,
+                color: "#ff3366",
+                speed: 9,
+                extraDmg: 99999
+            });
+
+            let unlockedShips = new Array(shipData.length).fill(false);
+            unlockedShips[0] = true;
+            let shipSearchQuery = "";
+
+            // 무기 데이터 정의
+            const weaponData = [];
+            const weaponSkillPool = ["플라즈마 광역 폭격", "중력장 유도 미사일", "데스 레이저 포격", "나노 머신 자가치유", "불사조의 화염 오라", "시간 가속 필드", "반사 보호막 생성", "암흑 에너지 탄환", "성기사의 축복", "초신성 대폭발"];
+            const weaponColors = ["#00ffcc", "#ff00ff", "#00bfff", "#ff4500", "#ffff00", "#adff2f", "#ff1493", "#00ffff", "#ffa500", "#da70d6"];
+
+            for (let i = 1; i <= 1000; i++) {
+                let wSkillIdx = (i - 1) % weaponSkillPool.length;
+                let colorIdx = (i - 1) % weaponColors.length;
+                weaponData.push({
+                    id: i,
+                    name: `궁극 특수무기 #${i}`,
+                    skillName: `[무기스킬] ${weaponSkillPool[wSkillIdx]} (패턴 #${i})`,
+                    skillType: i,
+                    color: weaponColors[colorIdx],
+                    gemCost: i * 2,
+                    goldCost: i * 400,
+                    bonusDmg: i * 3,
+                    bonusHp: i * 5,
+                    isUnlocked: false,
+                    isEquipped: false
+                });
+            }
+
+            weaponData.push({
+                id: 1001,
+                name: "🌌 [비밀] 코스믹 신화 초월 무기",
+                skillName: "[궁극기] 차원을 가르는 빛의 심판포",
+                skillType: 9999,
+                color: "cosmic",
+                gemCost: 0,
+                goldCost: 0,
+                bonusDmg: 9999,
+                bonusHp: 9999,
+                isUnlocked: false,
+                isEquipped: false
+            });
+
+            weaponData.push({
+                id: 9999,
+                name: "👑 [관리자 전용] 옴니버스 디바인 건",
+                skillName: "[어드민 궁극기] 화면 전체 즉시 섬멸 및 무한 탄막 생성",
+                skillType: 8888,
+                color: "#ff0055",
+                gemCost: 0,
+                goldCost: 0,
+                bonusDmg: 99999,
+                bonusHp: 99999,
+                isUnlocked: true,
+                isEquipped: true
+            });
+
+            let selectedWeaponIndex = 0;
+            let weaponSearchQuery = "";
+
+            // 랭크 시스템 정의
+            const rankData = [];
+            const rankPrefixes = ["브론즈", "실버", "골드", "플래티넘", "다이아몬드", "마스터", "그랜드마스터", "챌린저", "레전드", "신화"];
+            const rankColors = ["#cd7f32", "#c0c0c0", "#ffd700", "#00ff88", "#00f0ff", "#9932cc", "#ff4500", "#ff00ff", "#1e90ff", "#ffff00"];
+
+            for (let i = 1; i <= 100; i++) {
+                let tierIdx = Math.floor((i - 1) / 10);
+                let subTier = ((i - 1) % 10) + 1;
+                let rankName = `${rankPrefixes[tierIdx % rankPrefixes.length]} ${subTier}단계`;
+                if (i === 100) rankName = "👑 [100위] 절대신 마스터";
+
+                rankData.push({
+                    tierIndex: i - 1,
+                    minScore: (i - 1) * 20,
+                    name: rankName,
+                    color: rankColors[tierIdx % rankColors.length],
+                    goldMultiplier: 1 + (i * 0.05),
+                    gemReward: i * 50
+                });
+            }
+
+            function getPlayerRank(s) {
+                let safeScore = (typeof s === "number" && !isNaN(s)) ? s : 0;
+                for (let i = rankData.length - 1; i >= 0; i--) {
+                    if (safeScore >= rankData[i].minScore) return rankData[i];
+                }
+                return rankData[0];
+            }
+
+            let highScore = 0;
+
+            function saveUserData() {
+                if (!currentUserId || currentUserId === "A") return; 
+                if (score > highScore) highScore = score;
+                sanitizeUserPets();
+
+                let isMgr = checkIsManagerOrGranted();
+                if (isMgr) {
+                    let adminPetCount = userInventoryPets.filter(p => p.id === 99988).length;
+                    if (adminPetCount < 2) {
+                        while (userInventoryPets.filter(p => p.id === 99988).length < 2) {
+                            let adminPetClone = JSON.parse(JSON.stringify(adminExclusivePet));
+                            adminPetClone.instanceId = Math.random().toString();
+                            adminPetClone.level = 99999;
+                            userInventoryPets.push(adminPetClone);
+                        }
+                    }
+                    if (equippedPets.filter(p => p.id === 99988).length === 0) {
+                        let availableAdminPet = userInventoryPets.find(p => p.id === 99988);
+                        if (availableAdminPet) equippedPets.push(availableAdminPet);
+                    }
+                } else {
+                    userInventoryPets = userInventoryPets.filter(p => p.id !== 99988);
+                    equippedPets = equippedPets.filter(p => p.id !== 99988);
+                }
+
+                let userData = {
+                    isCheatActive: isCheatActive || isMgr,
+                    secretUnlockedByTouch: secretUnlockedByTouch,
+                    isAdminOrGranted: isAdminOrGranted,
+                    gold: (isCheatActive || isMgr) ? Infinity : gold,
+                    gems: (isCheatActive || isMgr) ? Infinity : gems,
+                    petCookies: (isCheatActive || isMgr) ? Infinity : petCookies,
+                    rebirthCount: isMgr ? MAX_REBIRTH : rebirthCount,
+                    highScore: highScore,
+                    selectedShip: player.selectedShip,
+                    unlockedShips: isMgr ? new Array(shipData.length).fill(true) : unlockedShips,
+                    weaponData: weaponData.map(w => ({ isUnlocked: isMgr ? true : w.isUnlocked, isEquipped: isMgr ? true : w.isEquipped })),
+                    upgradeData: upgradeData.map(u => ({ level: isMgr ? MAX_UPGRADE : u.level })),
+                    selectedWeaponIndex: selectedWeaponIndex,
+                    userInventoryPets: userInventoryPets,
+                    equippedPetIds: equippedPets.map(p => p.instanceId),
+                    hasAdminPetUnlocked: isMgr ? true : hasAdminPetUnlocked,
+                    hasSecretPetUnlocked: isMgr ? true : hasSecretPetUnlocked
+                };
+                localStorage.setItem("space_game_user_" + currentUserId, JSON.stringify(userData));
+            }
+
+            function loadUserData() {
+                if (!currentUserId) return;
+                if (currentUserId === "A") {
+                    isCheatActive = true;
+                    secretUnlockedByTouch = true;
+                    isAdminOrGranted = true;
+                    gold = Infinity;
+                    gems = Infinity;
+                    petCookies = Infinity;
+                    rebirthCount = MAX_REBIRTH;
+                    unlockedShips.fill(true);
+                    weaponData.forEach(w => { w.isUnlocked = true; w.isEquipped = true; });
+                    player.selectedShip = shipData.length - 1;
+                    
+                    userInventoryPets = userInventoryPets.filter(p => p.id !== 99988);
+                    for (let k = 0; k < 2; k++) {
+                        let adminPetClone = JSON.parse(JSON.stringify(adminExclusivePet));
+                        adminPetClone.instanceId = Math.random().toString() + "_" + k;
+                        adminPetClone.level = 99999;
+                        userInventoryPets.push(adminPetClone);
+                    }
+                    if (!userInventoryPets.some(p => p.id === 99977)) {
+                        let secretPetClone = JSON.parse(JSON.stringify(secretPetTemplate));
+                        secretPetClone.instanceId = Math.random().toString();
+                        userInventoryPets.push(secretPetClone);
+                    }
+                    equippedPets = userInventoryPets.filter(p => p.id === 99988).slice(0, 2);
+                    hasAdminPetUnlocked = true;
+                    hasSecretPetUnlocked = true;
+                    return;
+                }
+
+                let saved = localStorage.getItem("space_game_user_" + currentUserId);
+                if (saved) {
+                    try {
+                        let userData = JSON.parse(saved);
+                        isCheatActive = userData.isCheatActive ?? false;
+                        secretUnlockedByTouch = userData.secretUnlockedByTouch ?? false;
+                        isAdminOrGranted = userData.isAdminOrGranted ?? false;
+                        let isMgr = checkIsManagerOrGranted();
+                        
+                        if (isMgr) {
+                            gold = Infinity; gems = Infinity; petCookies = Infinity;
+                            rebirthCount = MAX_REBIRTH;
+                            unlockedShips.fill(true);
+                            weaponData.forEach(w => { w.isUnlocked = true; w.isEquipped = true; });
+                            hasAdminPetUnlocked = true; hasSecretPetUnlocked = true;
+                            userInventoryPets = userInventoryPets.filter(p => p.id !== 99988);
+                            for (let k = 0; k < 2; k++) {
+                                let adminPetClone = JSON.parse(JSON.stringify(adminExclusivePet));
+                                adminPetClone.instanceId = Math.random().toString() + "_" + k;
+                                adminPetClone.level = 99999;
+                                userInventoryPets.push(adminPetClone);
+                            }
+                            equippedPets = userInventoryPets.filter(p => p.id === 99988).slice(0, 2);
+                        } else {
+                            userInventoryPets = userInventoryPets.filter(p => p.id !== 99988);
+                            equippedPets = equippedPets.filter(p => p.id !== 99988);
+                            hasAdminPetUnlocked = false;
+                            gold = userData.gold ?? 0;
+                            gems = userData.gems ?? 0;
+                            petCookies = userData.petCookies ?? 0;
+                            rebirthCount = userData.rebirthCount ?? 0;
+                            if (userData.unlockedShips) unlockedShips = userData.unlockedShips;
+                            if (userData.weaponData) {
+                                userData.weaponData.forEach((w, idx) => {
+                                    if (weaponData[idx]) {
+                                        weaponData[idx].isUnlocked = w.isUnlocked;
+                                        weaponData[idx].isEquipped = w.isEquipped;
+                                    }
+                                });
+                            }
+                            hasSecretPetUnlocked = userData.hasSecretPetUnlocked ?? false;
+                        }
+                        highScore = userData.highScore ?? 0;
+                        player.selectedShip = userData.selectedShip ?? 0;
+                        if (userData.userInventoryPets) {
+                            userInventoryPets = userData.userInventoryPets;
+                            sanitizeUserPets();
+                        }
+                        if (userData.upgradeData) {
+                            userData.upgradeData.forEach((u, idx) => {
+                                if (upgradeData[idx]) u.level = isMgr ? MAX_UPGRADE : u.level;
+                            });
+                        }
+                        selectedWeaponIndex = userData.selectedWeaponIndex ?? 0;
+                        if (!isMgr && userData.equippedPetIds && Array.isArray(userData.equippedPetIds)) {
+                            equippedPets = userData.equippedPetIds.map(id => userInventoryPets.find(p => p.instanceId === id)).filter(Boolean);
+                        }
+                    } catch (e) {
+                        rebirthCount = 0; gold = 0; gems = 0; petCookies = 0;
+                    }
+                }
+            }
+
+            const upgradeData = [
+                { id: "dmg", name: "💥 공격력 강화", level: 0, maxLevel: MAX_UPGRADE, cost: 50, costMultiplier: 1.3 },
+                { id: "hp",  name: "🛡️ 최대체력 강화", level: 0, maxLevel: MAX_UPGRADE, cost: 60, costMultiplier: 1.35 },
+                { id: "ammo",name: "🔋 탄창용량 강화", level: 0, maxLevel: MAX_UPGRADE, cost: 70, costMultiplier: 1.35 },
+                { id: "auto_reload", name: "⚡ 자동 탄창 충전", level: 0, maxLevel: MAX_UPGRADE, cost: 80, costMultiplier: 1.4 }
+            ];
+
+            function getSafeUpgradeLevel(id) {
+                if (checkIsManagerOrGranted()) return 50;
+                let item = upgradeData.find(u => u.id === id);
+                if (isCheatActive) return item ? item.maxLevel : 50;
+                return (item && typeof item.level === "number" && !isNaN(item.level)) ? item.level : 0;
+            }
+
+            let score = 0, bullets = [], enemies = [], enemyBullets = [], enemySpawnTimer = 0;
+            let keys = { w: false, a: false, s: false, d: false, space: false };
+            let shopScrollY = 0, weaponScrollY = 0, upgradeScrollY = 0, rankingScrollY = 0, petScrollY = 0, currentTab = "ship";
+            let showSettingsMenu = false;
+            let isTouching = false;
+
+            function getCanvasMousePos(clientX, clientY) {
+                const rect = canvas.getBoundingClientRect();
+                const scaleX = canvas.width / rect.width;
+                const scaleY = canvas.height / rect.height;
+                return {
+                    x: (clientX - rect.left) * scaleX,
+                    y: (clientY - rect.top) * scaleY
+                };
+            }
+
+            function triggerAdminNuke() {
+                if (!checkIsManagerOrGranted()) {
+                    showFloatingMessage("🔒 관리자 권한이 필요합니다!", 1.5);
+                    return;
+                }
+                enemies.forEach(eObj => createExplosion(eObj.x, eObj.y, "#ff0000", 25));
+                enemies = [];
+                enemyBullets = [];
+                score += 1000;
+                showFloatingMessage("💥 [ADMIN NUKE] 화면 내 모든 적 즉시 섬멸 완료!", 1.5);
+            }
+
+            window.addEventListener("keydown", (e) => {
+                initAudio();
+                if (activeInputTarget) {
+                    if (e.key === "Enter") {
+                        playSound('click');
+                        if (activeInputTarget === "login_id" || activeInputTarget === "login_pw") {
+                            if (loginInputId.trim() === "A") {
+                                if (loginInputPw === "1526") {
+                                    currentUserId = "A";
+                                    loadUserData();
+                                    gameState = STATE_HOME;
+                                    showFloatingMessage("👑 관리자 로그인 성공!", 2);
+                                    activeInputTarget = null;
+                                    updateHiddenInputFocus();
+                                } else {
+                                    showFloatingMessage("⚠️ 관리자 비밀번호가 틀렸습니다!", 2);
+                                }
+                            } else {
+                                if (loginInputId.trim().length > 0) {
+                                    currentUserId = loginInputId.trim();
+                                    loadUserData();
+                                    gameState = STATE_HOME;
+                                    showFloatingMessage(`환영합니다, ${currentUserId}님!`, 2);
+                                    activeInputTarget = null;
+                                    updateHiddenInputFocus();
+                                }
+                            }
+                        } else if (activeInputTarget === "roomCode") {
+                            joinRoomByCode();
+                            activeInputTarget = null;
+                            updateHiddenInputFocus();
+                        } else if (activeInputTarget === "chat") {
+                            if (chatInputText.trim().length > 0) {
+                                let msgText = chatInputText.trim();
+                                socket.emit('chatMessage', { id: currentUserId || '게스트', message: msgText });
+                            }
+                            chatInputText = "";
+                            chatInputActive = false;
+                            activeInputTarget = null;
+                            updateHiddenInputFocus();
+                        } else {
+                            activeInputTarget = null;
+                            updateHiddenInputFocus();
+                        }
+                        return;
+                    }
+                    return;
+                }
+
+                if (gameState === STATE_PLAYING || gameState === STATE_BOSS_ROOM) {
+                    if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", " ", "w", "a", "s", "d"].includes(e.key)) {
+                        e.preventDefault();
+                    }
+                    if (e.key === "w" || e.key === "W") keys.w = true;
+                    if (e.key === "a" || e.key === "A") keys.a = true;
+                    if (e.key === "s" || e.key === "S") keys.s = true;
+                    if (e.key === "d" || e.key === "D") keys.d = true;
+                    if (e.code === "Space" || e.key === " ") { keys.space = true; firePlayerBullet(); }
+                    if (e.key === "e" || e.key === "E") useBomb();
+                    if (e.key === "z" || e.key === "Z") triggerSkill1();
+                    if (e.key === "x" || e.key === "X") triggerSkill2();
+                    if (e.key === "c" || e.key === "C") triggerSkill3();
+                }
+            });
+
+            window.addEventListener("keyup", (e) => {
+                if (e.key === "w" || e.key === "W") keys.w = false;
+                if (e.key === "a" || e.key === "A") keys.a = false;
+                if (e.key === "s" || e.key === "S") keys.s = false;
+                if (e.key === "d" || e.key === "D") keys.d = false;
+                if (e.code === "Space" || e.key === " ") keys.space = false;
+            });
+
+            function firePlayerBullet() {
+                if (player.isDead) return;
+                playSound('shoot');
+                let currentShip = shipData[player.selectedShip] || shipData[0];
+                let dmgLevel = getSafeUpgradeLevel("dmg");
+                let isMgr = checkIsManagerOrGranted();
+                let baseDmg = (isCheatActive || isMgr) ? Infinity : (50 + dmgLevel * 10 + (player.bonusDamage || 0));
+                if (damageBuffTimer > 0) baseDmg *= 2;
+                
+                let bulletColor = currentShip.color === "cosmic" ? "#ff00ff" : currentShip.color;
+                bullets.push({ x: player.x, y: player.y - 15, vx: 0, vy: -16, damage: baseDmg, color: bulletColor });
+            }
+
+            function triggerSkill1() {
+                if (player.isDead) return;
+                playSound('skill');
+                let dmgLevel = getSafeUpgradeLevel("dmg");
+                let baseDmg = checkIsManagerOrGranted() ? Infinity : (100 + dmgLevel * 20);
+                bullets.push({ x: player.x, y: player.y, vx: 0, vy: -15, damage: baseDmg, isSpecial: true, color: "#00ffcc" });
+            }
+
+            function triggerSkill2() {
+                if (player.isDead) return;
+                playSound('skill');
+                player.hasShield = true;
+            }
+
+            function triggerSkill3() {
+                if (player.isDead) return;
+                playSound('skill');
+                for (let i = -2; i <= 2; i++) {
+                    bullets.push({ x: player.x + (i * 12), y: player.y, vx: 0, vy: -16, damage: 200, isSpecial: true, color: "#ffcc00" });
+                }
+            }
+
+            function startRandomMatchLobby() {
+                playSound('click');
+                gameState = STATE_RANDOM_CONFIG;
+                randomMatchTimer = 20;
+                roomPlayers = [{ name: (currentUserId || "플레이어") + " (나)", isAI: false }];
+                
+                if (randomMatchInterval) clearInterval(randomMatchInterval);
+                randomMatchInterval = setInterval(() => {
+                    randomMatchTimer--;
+                    if (randomMatchTimer <= 0) {
+                        clearInterval(randomMatchInterval);
+                        while (roomPlayers.length < selectedPlayerCount) {
+                            roomPlayers.push({ name: `🤖 AI_용사_${roomPlayers.length + 1}`, isAI: true });
+                        }
+                        startActualGame();
+                    }
+                }, 1000);
+            }
+
+            function joinRoomByCode() {
+                playSound('click');
+                if (roomCodeInput.trim().length === 4) {
+                    socket.emit('joinRoom', { room: roomCodeInput.trim(), userId: currentUserId || '게스트' });
+                    isMultiplayer = true;
+                    showFloatingMessage(`✅ 방 코드 [${roomCodeInput}] 입장 성공!`, 2);
+                } else {
+                    showFloatingMessage(`⚠️ 올바른 4자리 방 코드를 입력해주세요!`, 1.5);
+                }
+            }
+
+            function startActualGame() {
+                playSound('click');
+                if (randomMatchInterval) clearInterval(randomMatchInterval);
+
+                let currentShip = shipData[player.selectedShip] || shipData[0];
+                let hpLevel = getSafeUpgradeLevel("hp");
+                let ammoLevel = getSafeUpgradeLevel("ammo");
+                let isMgr = checkIsManagerOrGranted();
+
+                player.hp = (isCheatActive || isMgr) ? Infinity : (200 + hpLevel * 20);
+                player.maxHp = player.hp;
+                player.maxAmmo = 20 + ammoLevel * 5;
+                player.ammo = player.maxAmmo;
+                player.speed = currentShip.speed || 5;
+                player.bonusDamage = currentShip.extraDmg || 0;
+                player.hasShield = true;
+                bombCount = 99;
+
+                player.x = canvas.width / 2;
+                player.y = canvas.height - 100;
+
+                score = 0; bullets = []; enemies = []; enemyBullets = []; particles = []; potions = []; bombs = [];
+                currentStage = 1; currentWave = 1; killsInCurrentWave = 0; bossKillCount = 0;
+                player.isDead = false;
+
+                if (isBossModeSelected) {
+                    spawnBossWave();
+                } else {
+                    gameState = STATE_PLAYING;
+                    showFloatingMessage(`🚀 [Stage ${currentStage} - Wave ${currentWave}] 시작!`, 2.5);
+                }
+            }
+
+            function spawnBossWave() {
+                gameState = STATE_BOSS_ROOM;
+                let bossScaling = 1 + ((currentStage - 1) * 0.6) + ((currentWave - 1) * 0.15);
+                let totalBossHp = Math.floor(5000 * bossScaling);
+
+                enemies.push({
+                    x: canvas.width / 2, y: 120, speed: 1.2, vx: 1.0,
+                    hp: totalBossHp, maxHp: totalBossHp, isBoss: true, size: 60, fireTimer: 0, phase2Triggered: false, damage: 30
+                });
+                showFloatingMessage(`👑 [Boss Room] Stage ${currentStage} 보스 출현!`, 3.0);
+            }
+
+            function handleShopAction(clientX, clientY) {
+                const pos = getCanvasMousePos(clientX, clientY);
+                const mx = pos.x, my = pos.y;
+                let hasManagerOrGranted = checkIsManagerOrGranted();
+
+                if (gameState === STATE_LOGIN) {
+                    if (mx >= 60 && mx <= 420 && my >= 195 && my <= 230) {
+                        activeInputTarget = "login_id"; updateHiddenInputFocus(); return;
+                    }
+                    if (loginInputId.trim() === "A") {
+                        if (mx >= 60 && mx <= 420 && my >= 265 && my <= 300) {
+                            activeInputTarget = "login_pw"; updateHiddenInputFocus(); return;
+                        }
+                        if (mx >= 140 && mx <= 340 && my >= 335 && my <= 380) {
+                            if (loginInputPw === "1526") {
+                                currentUserId = "A"; loadUserData(); gameState = STATE_HOME;
+                                showFloatingMessage("👑 관리자 로그인 성공!", 2);
+                            }
+                            return;
+                        }
+                    } else {
+                        if (mx >= 140 && mx <= 340 && my >= 270 && my <= 315) {
+                            if (loginInputId.trim().length > 0) {
+                                currentUserId = loginInputId.trim(); loadUserData(); gameState = STATE_HOME;
+                            }
+                            return;
+                        }
+                    }
+                }
+                else if (gameState === STATE_MODE_SELECT) {
+                    if (mx >= 90 && mx <= 390 && my >= 180 && my <= 240) { isBossModeSelected = false; startActualGame(); return; }
+                    if (mx >= 90 && mx <= 390 && my >= 255 && my <= 315) { isBossModeSelected = true; startActualGame(); return; }
+                    if (mx >= 90 && mx <= 390 && my >= 330 && my <= 390) { startRandomMatchLobby(); return; }
+                }
+                else if (gameState === STATE_HOME) {
+                    if (my >= 40 && my <= 85) {
+                        if (mx >= 10 && mx <= 88) currentTab = "ship";
+                        else if (mx >= 92 && mx <= 162) currentTab = "weapon";
+                        else if (mx >= 174 && mx <= 242) currentTab = "upgrade";
+                        else if (mx >= 262 && mx <= 316) currentTab = "ranking";
+                        else if (mx >= 344 && mx <= 392) currentTab = "pet";
+                        return;
+                    }
+                    if (mx >= 20 && mx <= 230 && my >= 415 && my <= 455) { gameState = STATE_MODE_SELECT; return; }
+                }
+            }
+
+            canvas.addEventListener("click", (e) => { handleShopAction(e.clientX, e.clientY); });
+
+            let lastNetworkEmit = 0;
+            let petFireTimer = 0;
+
+            function update() {
+                for (let star of backgroundStars) {
+                    star.y += star.speed;
+                    if (star.y > canvas.height) { star.y = 0; star.x = Math.random() * canvas.width; }
+                }
+
+                if (gameState !== STATE_PLAYING && gameState !== STATE_BOSS_ROOM) return;
+
+                if (keys.w) player.y -= player.speed;
+                if (keys.s) player.y += player.speed;
+                if (keys.a) player.x -= player.speed;
+                if (keys.d) player.x += player.speed;
+                player.x = Math.max(player.size / 2, Math.min(canvas.width - player.size / 2, player.x));
+                player.y = Math.max(player.size / 2, Math.min(canvas.height - player.size / 2, player.y));
+
+                // 🌟 [핵심 업데이트] 1000마리의 특수 적 무작위 스폰 및 개별 패턴 연산 적용
+                if (gameState === STATE_PLAYING) {
+                    enemySpawnTimer++;
+                    if (enemySpawnTimer > 35) {
+                        let randomTemplate = uniqueEnemyTemplates[Math.floor(Math.random() * uniqueEnemyTemplates.length)];
+                        let scaling = 1 + ((currentStage - 1) * 0.4);
+                        enemies.push({
+                            x: Math.random() * 400 + 40,
+                            y: -30,
+                            speed: randomTemplate.speedMultiplier * scaling,
+                            vx: (Math.random() - 0.5) * 2,
+                            vy: 2.0 * randomTemplate.speedMultiplier,
+                            hp: Math.floor(randomTemplate.baseHp * scaling),
+                            maxHp: Math.floor(randomTemplate.baseHp * scaling),
+                            isBoss: false,
+                            specialType: randomTemplate.behaviorType,
+                            color: randomTemplate.color,
+                            name: randomTemplate.name,
+                            moveTimer: 0,
+                            fireTimer: 0
+                        });
+                        enemySpawnTimer = 0;
+                    }
+                }
+
+                for (let i = enemies.length - 1; i >= 0; i--) {
+                    let e = enemies[i];
+                    e.moveTimer++;
+
+                    // 1000마리 템플릿의 행동 패턴별 물리 연산
+                    if (e.specialType === 'distortion') {
+                        e.x += e.vx + Math.sin(e.moveTimer * 0.1) * 3;
+                        e.y += e.vy * 0.6;
+                    } else if (e.specialType === 'homing') {
+                        let dx = player.x - e.x, dy = player.y - e.y;
+                        let dist = Math.sqrt(dx * dx + dy * dy) || 1;
+                        e.x += (dx / dist) * 1.5;
+                        e.y += (dy / dist) * 1.5;
+                    } else {
+                        e.x += e.vx;
+                        e.y += e.vy;
+                    }
+
+                    if (!e.isBoss && e.y > canvas.height + 30) { enemies.splice(i, 1); continue; }
+
+                    // 피격 판정
+                    for (let j = bullets.length - 1; j >= 0; j--) {
+                        let b = bullets[j];
+                        if (Math.abs(b.x - e.x) < 25 && Math.abs(b.y - e.y) < 25) {
+                            e.hp -= (b.damage || 10);
+                            bullets.splice(j, 1);
+                            if (e.hp <= 0) {
+                                createExplosion(e.x, e.y, e.color, 15);
+                                enemies.splice(i, 1);
+                                score += 10;
+                                break;
+                            }
+                        }
+                    }
+                }
+
+                for (let i = bullets.length - 1; i >= 0; i--) {
+                    bullets[i].y += -16;
+                    if (bullets[i].y < 0) bullets.splice(i, 1);
+                }
+            }
+
+            function draw() {
+                ctx.fillStyle = "#03020a";
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+                for (let star of backgroundStars) {
+                    ctx.fillStyle = "#ffffff";
+                    ctx.beginPath(); ctx.arc(star.x, star.y, star.size, 0, Math.PI * 2); ctx.fill();
+                }
+
+                if (gameState === STATE_LOGIN) {
+                    ctx.fillStyle = "rgba(0, 0, 0, 0.85)"; ctx.fillRect(40, 90, 400, 440);
+                    ctx.strokeStyle = "#00ffcc"; ctx.strokeRect(40, 90, 400, 440);
+                    ctx.fillStyle = "#ffd700"; ctx.font = "bold 20px sans-serif"; ctx.textAlign = "center";
+                    ctx.fillText("🚀 우주 슈팅 게임 로그인", canvas.width / 2, 130);
+                    
+                    ctx.fillStyle = "white"; ctx.font = "13px sans-serif"; ctx.textAlign = "left";
+                    ctx.fillText("ID 입력:", 60, 185);
+                    ctx.fillRect(60, 195, 360, 35); 
+                    ctx.strokeStyle = "#00ffcc"; ctx.strokeRect(60, 195, 360, 35);
+                    ctx.fillStyle = "#00ffcc"; ctx.font = "bold 14px sans-serif"; 
+                    ctx.fillText(loginInputId + "_", 70, 218);
+
+                    if (loginInputId.trim() === "A") {
+                        ctx.fillStyle = "white"; ctx.font = "13px sans-serif";
+                        ctx.fillText("PW 입력:", 60, 255);
+                        ctx.fillRect(60, 265, 360, 35); ctx.strokeRect(60, 265, 360, 35);
+                        ctx.fillStyle = "#00ffcc"; ctx.fillText("•".repeat(loginInputPw.length) + "_", 70, 288);
+                        
+                        ctx.fillStyle = "#32c832"; ctx.fillRect(140, 335, 200, 45);
+                        ctx.fillStyle = "white"; ctx.font = "bold 15px sans-serif"; ctx.textAlign = "center";
+                        ctx.fillText("로그인", canvas.width / 2, 363);
+                    } else {
+                        ctx.fillStyle = "#32c832"; ctx.fillRect(140, 270, 200, 45);
+                        ctx.fillStyle = "white"; ctx.font = "bold 15px sans-serif"; ctx.textAlign = "center";
+                        ctx.fillText("시작하기", canvas.width / 2, 298);
+                    }
+                    ctx.textAlign = "left";
+                }
+                else if (gameState === STATE_MODE_SELECT) {
+                    ctx.fillStyle = "rgba(0, 0, 0, 0.85)"; ctx.fillRect(40, 100, 400, 320);
+                    ctx.strokeStyle = "#00ffcc"; ctx.strokeRect(40, 100, 400, 320);
+                    ctx.fillStyle = "#ffd700"; ctx.font = "bold 20px sans-serif"; ctx.textAlign = "center";
+                    ctx.fillText("🎮 플레이 방식 선택", canvas.width / 2, 145);
+
+                    ctx.fillStyle = "#3264fa"; ctx.fillRect(90, 180, 300, 60);
+                    ctx.fillStyle = "white"; ctx.font = "bold 15px sans-serif"; ctx.fillText("👤 일반 스테이지 모드", canvas.width / 2, 215);
+                    ctx.fillStyle = "#00aa66"; ctx.fillRect(90, 255, 300, 60);
+                    ctx.fillStyle = "white"; ctx.font = "bold 15px sans-serif"; ctx.fillText("👑 보스전 모드", canvas.width / 2, 290);
+                    ctx.fillStyle = "#9932cc"; ctx.fillRect(90, 330, 300, 60);
+                    ctx.fillStyle = "white"; ctx.font = "bold 15px sans-serif"; ctx.fillText("🎲 온라인 랜덤 매칭", canvas.width / 2, 365);
+                    ctx.textAlign = "left";
+                }
+                else if (gameState === STATE_HOME) {
+                    ctx.fillStyle = "#ffd700"; ctx.font = "bold 12px sans-serif";
+                    ctx.fillText(`💰 골드: ${gold === Infinity ? "∞" : gold}`, 20, 30);
+                    ctx.fillStyle = "#32c832"; ctx.fillRect(140, 415, 200, 45);
+                    ctx.fillStyle = "white"; ctx.font = "bold 15px sans-serif"; ctx.textAlign = "center";
+                    ctx.fillText("🚀 게임 출격하기", canvas.width / 2, 443);
+                    ctx.textAlign = "left";
+                }
+                else if (gameState === STATE_PLAYING || gameState === STATE_BOSS_ROOM) {
+                    let currentShip = shipData[player.selectedShip] || shipData[0];
+                    
+                    ctx.fillStyle = currentShip.color === "cosmic" ? "#ff00ff" : currentShip.color;
+                    ctx.beginPath(); ctx.moveTo(player.x, player.y - 20); ctx.lineTo(player.x - 20, player.y + 20); ctx.lineTo(player.x + 20, player.y + 20); ctx.closePath(); ctx.fill();
+
+                    for (let b of bullets) {
+                        ctx.fillStyle = b.color || "#f0c832";
+                        ctx.beginPath(); ctx.arc(b.x, b.y, 5, 0, Math.PI * 2); ctx.fill();
+                    }
+
+                    // 1000마리 특수 적 렌더링
+                    for (let e of enemies) {
+                        ctx.fillStyle = e.color || "#e63232";
+                        ctx.fillRect(e.x - 15, e.y - 15, 30, 20);
+                        ctx.fillStyle = "white"; ctx.font = "9px sans-serif"; ctx.textAlign = "center";
+                        ctx.fillText(e.name, e.x, e.y - 18);
+                        ctx.textAlign = "left";
+                    }
+
+                    ctx.fillStyle = "white"; ctx.font = "12px sans-serif";
+                    ctx.fillText(`HP: ${player.hp} | Score: ${score}`, 15, 25);
+                }
+
+                if (floatingMessage && Date.now() < messageTimer) {
+                    ctx.fillStyle = "rgba(0, 0, 0, 0.85)"; ctx.fillRect(canvas.width / 2 - 200, canvas.height / 2 - 35, 400, 70);
+                    ctx.strokeStyle = "#00ffcc"; ctx.lineWidth = 2; ctx.strokeRect(canvas.width / 2 - 200, canvas.height / 2 - 35, 400, 70);
+                    ctx.fillStyle = "#ffffff"; ctx.font = "bold 13px sans-serif"; ctx.textAlign = "center";
+                    ctx.fillText(floatingMessage, canvas.width / 2, canvas.height / 2 + 5);
+                    ctx.textAlign = "left";
+                }
+            }
+
+            function loop() { update(); draw(); requestAnimationFrame(loop); }
+            loop();
+        });
+    </script>
+</body>
+</html>
